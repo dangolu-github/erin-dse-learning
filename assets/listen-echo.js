@@ -1,235 +1,210 @@
-/* ListenEcho v2 — full-track playback with per-accent sentence timestamps. */
+/* ListenEcho v3: one row per sentence with ▶; a sticky bar with Play full audio + seek, Back · Play · Again · Next,
+   0.6× / 0.8× / 1× and Show text; the text is blurred on every load and one row can be tapped open.
+   A sentence plays by seeking within the one full recording and stops by itself at its end. One voice per player.
+     const player = ListenEcho.mount(element, { sentences: [...], audio: { full: url, segments: [{ start, end }, ...] } });
+     player.pause(); player.destroy();
+   Space plays or pauses the current sentence of the player last used, → next, ← back (not while typing). */
 (() => {
   'use strict';
-  const instances = new WeakMap();
-  let activePlayer = null;
-  const names = { british: 'British English', american: 'American English', australian: 'Australian English' };
-  const css = `
-    :host{display:block;color:var(--le-ink,#243c34);font-family:inherit;font-size:14px}
-    *{box-sizing:border-box} [hidden]{display:none!important}
-    button,input,select{font:inherit}button{cursor:pointer}button:active{transform:scale(.98)}
-    button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--le-accent,#345e4b);outline-offset:4px}
-    h2{font-size:26px;line-height:1.3;letter-spacing:-.7px;font-weight:600;margin:0 0 24px}
-    .player,.text-panel{background:var(--le-surface,#fffefa);border:1px solid var(--le-border,#e1e5db);border-radius:20px}
-    .player{padding:26px}.accents{display:grid;grid-template-columns:repeat(var(--accent-count,3),minmax(0,1fr));gap:5px;background:var(--le-soft,#f0f2ea);padding:5px;border-radius:12px}
-    .accent{border:1px solid transparent;border-radius:9px;background:transparent;color:var(--le-muted,#737b71);padding:14px 10px;font-size:14px;text-align:center}
-    .accent[aria-pressed=true]{background:var(--le-surface,#fffefa);border-color:var(--le-border,#d5ddce);color:var(--le-accent,#345e4b);font-weight:600;box-shadow:0 2px 4px #33423108}
-    .mode{margin:28px 0 20px;font-size:18px;font-weight:500}.transport{display:flex;align-items:center;gap:18px}
-    .play{display:grid;place-items:center;width:54px;height:54px;border:0;border-radius:50%;background:var(--le-accent,#345e4b);color:#fff;flex-shrink:0;font-size:18px}
-    .timeline{flex:1;min-width:0}.seek{width:100%;accent-color:var(--le-accent,#345e4b);cursor:pointer;margin:0;height:20px}
-    .times{display:flex;justify-content:space-between;font-size:11px;color:var(--le-muted,#737b71);font-variant-numeric:tabular-nums;margin-top:5px}
-    .toolbar{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:22px}
-    .full{display:block;width:100%;margin-top:20px;border:0;border-radius:12px;background:var(--le-accent,#345e4b);color:#fff;padding:16px 20px;font-size:16px;font-weight:600;box-shadow:0 3px 8px #345e4b16}.full span{margin-right:10px;font-size:13px}
-    .speed-label{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--le-muted,#737b71)}
-    select{background:var(--le-surface,#fffefa);border:1px solid var(--le-border,#e1e5db);border-radius:6px;padding:6px;color:inherit}
-    .status{margin:15px 0 0;font-size:12px;color:var(--le-muted,#737b71);line-height:1.5}.status.error{color:#9b473b}
-    .text-panel{margin-top:16px;overflow:hidden}.text-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:22px 26px}
-    h3{margin:0;font-size:15px;font-weight:550}.toggle{display:flex;align-items:center;gap:10px;border:0;background:transparent;color:var(--le-muted,#737b71);padding:5px 0;font-size:12px;white-space:nowrap}
-    .switch{width:34px;height:20px;padding:3px;border-radius:12px;background:#dce1d5}.switch i{display:block;width:14px;height:14px;background:#fff;border-radius:50%;transition:transform .15s}
-    .toggle[aria-expanded=true] .switch{background:var(--le-accent,#345e4b)}.toggle[aria-expanded=true] .switch i{transform:translateX(14px)}
-    .sentence{display:grid;grid-template-columns:24px 1fr 14px;gap:10px;align-items:start;width:100%;text-align:left;background:transparent;border:0;border-top:1px solid var(--le-border,#e1e5db);padding:18px 24px;color:inherit;font-size:16px;line-height:1.7}
-    .sentence:hover,.sentence.current{background:var(--le-soft,#edf2e9)}.number,.sentence-icon{font-size:10px;color:var(--le-muted,#737b71);padding-top:5px}
-    @media(max-width:420px){.player{padding:20px}.accent{font-size:12px;padding:14px 5px}.text-head{padding:20px}.sentence{padding:17px 18px;font-size:15px;gap:8px}h2{font-size:23px}}
-    @media(prefers-reduced-motion:reduce){*{transition:none!important}}
-  `;
-
+  const players = new Set(), byHost = new WeakMap();
+  let active = null;
+  const CSS = `
+:where(.lr) button{font:inherit;font-size:14px;color:var(--ink);background:var(--surface,#fff);border:1px solid var(--line);border-radius:7px;padding:5px 11px;cursor:pointer}
+:where(.lr) button:hover,:where(.lr) button:focus-visible{border-color:var(--accent)}
+:where(.lr) button:focus-visible,:where(.lr) .lr-seek:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:2px}
+.lr{container-type:inline-size;margin:4px 0 6px}
+.lr-bar{position:sticky;top:0;z-index:5;background:var(--surface,#fff);padding:8px 0 10px;margin:0 0 6px}
+.lr-card{background:var(--paper,#f4f6fa);border-radius:10px;padding:10px 14px;display:grid;gap:8px}
+@container (min-width:620px){.lr-card{grid-template-columns:minmax(0,1fr) auto;column-gap:14px}.lr-full{grid-area:1/1}.lr-opts{grid-area:1/2}.lr-step{grid-area:2/1/3/3}}
+.lr-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.lr-bar button{min-height:42px;padding:6px 14px;font-size:15px;font-weight:600;border-radius:8px}
+.lr-bar button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--surface,#fff)}
+.lr-full button{flex:0 0 auto;min-width:10.5em}
+.lr-seek{flex:1 1 140px;min-width:0;height:42px;margin:0;accent-color:var(--accent)}
+.lr-step button{flex:1 1 0;min-width:0;padding-left:4px;padding-right:4px}
+.lr-step button.lr-primary{border-color:var(--accent);color:var(--accent)}
+.lr-speed{display:flex;gap:6px;flex:0 0 auto}
+.lr-speed button{min-width:3.3em;padding-left:8px;padding-right:8px;font-variant-numeric:tabular-nums}
+.lr-opts{justify-content:space-between}
+.lr-list{list-style:none;margin:0;padding:0}
+.lr-item{display:grid;grid-template-columns:1.9em minmax(0,1fr) auto;column-gap:10px;align-items:center;padding:6px 8px;border-radius:8px;scroll-margin:var(--lr-top,190px) 0 24px}
+.lr-item.is-current{background:color-mix(in srgb,var(--accent) 13%,var(--surface,#fff))}
+.lr-n{color:var(--muted);font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+.lr-body{min-width:0}
+.lr-t{font-size:18px;line-height:1.5;overflow-wrap:break-word;cursor:pointer;border-radius:4px}
+.lr:not(.lr-show) .lr-t:not(.shown){color:transparent;text-shadow:0 0 10px color-mix(in srgb,var(--ink) 70%,transparent);user-select:none;-webkit-user-select:none}
+.lr-go{min-width:44px;min-height:40px;padding:0 10px;font-size:15px;line-height:1;border-radius:8px}
+.lr-item.is-playing .lr-go{background:var(--accent);border-color:var(--accent);color:var(--surface,#fff)}
+.lr-status{margin:6px 0 0;font-size:14px;color:var(--bad,#9a2f2f)}
+@container (max-width:560px){.lr-card{padding:8px 10px;gap:6px}.lr-row{gap:6px}.lr-bar button{padding-left:10px;padding-right:10px}.lr-full button{min-width:0;flex:0 0 auto}
+ .lr-item{column-gap:8px;padding:6px 4px}.lr-t{font-size:17px}}
+@media print{.lr-bar,.lr-go,.lr-status{display:none!important}.lr-t{color:inherit!important;text-shadow:none!important}.lr-item{background:none!important;break-inside:avoid;padding:2px 0}}
+`;
+  function addStyle() {
+    if (document.getElementById('lr-style')) return;
+    const s = document.createElement('style');
+    s.id = 'lr-style'; s.textContent = CSS;
+    document.head.append(s);
+  }
   function validate(lesson) {
     if (!lesson || !Array.isArray(lesson.sentences) || !lesson.sentences.length ||
-        !lesson.sentences.every(text => typeof text === 'string' && text.trim())) {
-      throw new Error('Provide a non-empty sentences array of text strings.');
-    }
-    for (const key of Object.keys(names)) {
-      if (key === 'australian' && !Object.hasOwn(lesson.audio || {}, key)) continue;
-      const track = lesson.audio?.[key];
-      if (!track || typeof track.full !== 'string' || !track.full.trim() ||
-          !Array.isArray(track.segments) || track.segments.length !== lesson.sentences.length ||
-          !track.segments.every((segment, i) => Number.isFinite(segment.start) && Number.isFinite(segment.end) &&
-            segment.start >= 0 && segment.end > segment.start && (!i || segment.start >= track.segments[i - 1].end))) {
-        throw new Error(`${key}: provide full audio and ordered, non-overlapping start/end seconds for every sentence.`);
-      }
+        !lesson.sentences.every((text) => typeof text === 'string' && text.trim())) throw new Error('Provide a non-empty sentences array of text strings.');
+    const track = lesson.audio;
+    if (!track || typeof track.full !== 'string' || !track.full.trim() || !Array.isArray(track.segments) || track.segments.length !== lesson.sentences.length ||
+        !track.segments.every((s, i) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.start >= 0 && s.end > s.start && (!i || s.start >= track.segments[i - 1].end))) {
+      throw new Error('Provide the full audio and ordered, non-overlapping start/end seconds for every sentence.');
     }
   }
+  const visible = (p) => p.root.isConnected && p.root.getClientRects().length > 0;
 
   function mount(host, lesson) {
     if (!(host instanceof Element)) throw new TypeError('ListenEcho.mount requires a DOM element.');
     validate(lesson);
-    instances.get(host)?.destroy();
-    const shell = document.createElement('div');
-    const root = shell.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${css}</style><section aria-label="Listen and Echo">
-      <h2 id="title" hidden></h2>
-      <div class="player">
-        <div class="accents" role="group" aria-label="Accent">
-          <button class="accent" data-accent="british" aria-pressed="true">British English</button>
-          <button class="accent" data-accent="american" aria-pressed="false">American English</button>
-          <button class="accent" data-accent="australian" aria-pressed="false">Australian English</button>
-        </div>
-        <button class="full" id="full"><span aria-hidden="true">▶</span>Play full audio</button>
-        <div class="mode" id="mode">Full audio</div>
-        <div class="transport"><button class="play" id="play" aria-label="Play"><span id="icon" aria-hidden="true">▶</span></button>
-          <div class="timeline"><input class="seek" id="seek" type="range" min="0" max="100" step="0.01" value="0" aria-label="Playback position">
-          <div class="times"><span id="elapsed">0:00</span><span id="duration">--:--</span></div></div>
-        </div>
-        <div class="toolbar">
-          <label class="speed-label"><span>Speed</span><select id="speed" aria-label="Speed"><option value="0.75">0.75×</option><option value="0.9">0.9×</option><option value="1" selected>1×</option><option value="1.1">1.1×</option></select></label>
-        </div>
-        <p id="status" class="status" role="status" aria-live="polite" hidden></p>
-        <audio id="audio" preload="metadata"></audio>
-      </div>
-      <div class="text-panel"><div class="text-head"><h3>Text</h3>
-        <button class="toggle" id="toggle" aria-expanded="false" aria-controls="transcript"><span id="toggle-label">Show text</span><span class="switch" aria-hidden="true"><i></i></span></button>
-      </div><div id="transcript" hidden></div></div>
-    </section>`;
-    host.append(shell);
-    const $ = id => root.getElementById(id);
-    const audio = $('audio');
-    const hasAustralian = Object.hasOwn(lesson.audio, 'australian');
-    root.querySelector('[data-accent="australian"]').hidden = !hasAustralian;
-    root.querySelector('.accents').style.setProperty('--accent-count', hasAustralian ? 3 : 2);
-    let accent = 'british', sentenceIndex = null, operation = 0, destroyed = false;
-    let boundaryTimer = null, pendingSeek = null;
-    const time = seconds => Number.isFinite(seconds) ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}` : '--:--';
-    function status(message = '', error = false) {
-      $('status').textContent = message;
-      $('status').hidden = !message;
-      $('status').classList.toggle('error', error);
-    }
-    function renderPlaying() {
-      const playing = !audio.paused && !audio.ended;
-      $('icon').textContent = playing ? 'Ⅱ' : '▶';
-      $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
-    }
-    function renderProgress() {
-      $('elapsed').textContent = time(audio.currentTime);
-      $('duration').textContent = time(audio.duration);
-      $('seek').value = Number.isFinite(audio.duration) && audio.duration > 0 ? 100 * audio.currentTime / audio.duration : 0;
-      $('seek').setAttribute('aria-valuetext', `${time(audio.currentTime)} / ${time(audio.duration)}`);
-      const current = sentenceIndex === null ? lesson.audio[accent].segments.findIndex(s => audio.currentTime >= s.start && audio.currentTime < s.end) : sentenceIndex;
-      root.querySelectorAll('.sentence').forEach((button, i) => {
-        button.classList.toggle('current', i === current);
-        if (i === current) button.setAttribute('aria-current', 'true');
-        else button.removeAttribute('aria-current');
-      });
-    }
-    function clearBoundary() { clearTimeout(boundaryTimer); boundaryTimer = null; }
-    function pause() { operation++; clearBoundary(); audio.pause(); status(); renderPlaying(); }
-    function boundaryCheck() {
-      clearBoundary();
-      if (destroyed || sentenceIndex === null || audio.paused || audio.seeking || pendingSeek !== null) return;
-      const end = lesson.audio[accent].segments[sentenceIndex].end;
-      const remaining = end - audio.currentTime;
-      if (remaining <= 0.012) {
-        pause(); audio.currentTime = end; renderProgress(); return;
-      }
-      boundaryTimer = setTimeout(boundaryCheck, Math.max(10, Math.min(100, remaining / audio.playbackRate * 1000)));
-    }
-    function seekTo(seconds) {
-      if (audio.readyState >= 1) { pendingSeek = null; audio.currentTime = seconds; }
-      else pendingSeek = seconds;
-    }
-    function select(index = null) {
-      pause();
-      sentenceIndex = index;
-      $('mode').textContent = index === null ? 'Full audio' : `Sentence ${index + 1}`;
-      seekTo(index === null ? 0 : lesson.audio[accent].segments[index].start);
-      renderProgress();
-    }
-    function loadAccent() {
-      pause();
-      audio.src = lesson.audio[accent].full;
-      pendingSeek = sentenceIndex === null ? 0 : lesson.audio[accent].segments[sentenceIndex].start;
-      audio.load();
-      audio.playbackRate = Number($('speed').value);
-      renderProgress();
-    }
-    async function play() {
-      if (activePlayer && activePlayer !== api) activePlayer.pause();
-      activePlayer = api;
-      const token = ++operation;
-      status('Loading…');
-      try {
-        await audio.play();
-        if (destroyed || token !== operation) return;
-        status();
-      } catch (error) {
-        if (destroyed || token !== operation || error.name === 'AbortError') return;
-        status('Audio unavailable.', true);
-      }
-      renderPlaying();
-    }
-    if (lesson.title) { $('title').textContent = lesson.title; $('title').hidden = false; }
+    addStyle();
+    const old = byHost.get(host);
+    if (old) old.destroy();
+    const root = document.createElement('div');
+    root.className = 'lr';
+    root.innerHTML = '<section class="lr-bar" aria-label="Player"><div class="lr-card"><audio preload="auto"></audio>'
+      + '<div class="lr-row lr-full"><button type="button" data-lr="full" aria-pressed="false">Play full audio</button><input type="range" class="lr-seek" min="0" max="1000" step="1" value="0" aria-label="Position in the recording"></div>'
+      + '<div class="lr-row lr-step" role="group" aria-label="One sentence at a time"><button type="button" data-lr="back">Back</button><button type="button" data-lr="play" class="lr-primary">Play</button><button type="button" data-lr="again">Again</button><button type="button" data-lr="next">Next</button></div>'
+      + '<div class="lr-row lr-opts"><span class="lr-speed" role="group" aria-label="Speed"><button type="button" data-rate="0.6" aria-pressed="false">0.6×</button><button type="button" data-rate="0.8" aria-pressed="false">0.8×</button><button type="button" data-rate="1" aria-pressed="true">1×</button></span><button type="button" data-lr="text" aria-pressed="false">Show text</button></div>'
+      + '</div></section><ol class="lr-list"></ol><p class="lr-status" role="status" hidden></p>';
+    const list = root.querySelector('.lr-list');
     lesson.sentences.forEach((text, i) => {
-      const button = document.createElement('button');
-      button.className = 'sentence'; button.lang = 'en';
-      button.setAttribute('aria-label', `Play sentence ${i + 1}: ${text}`);
-      const number = document.createElement('span'); number.className = 'number'; number.textContent = String(i + 1).padStart(2, '0');
-      const content = document.createElement('span'); content.textContent = text;
-      const icon = document.createElement('span'); icon.className = 'sentence-icon'; icon.textContent = '▶'; icon.setAttribute('aria-hidden', 'true');
-      button.append(number, content, icon);
-      button.addEventListener('click', () => { select(i); play(); });
-      $('transcript').append(button);
+      const li = document.createElement('li');
+      li.className = 'lr-item';
+      li.innerHTML = `<span class="lr-n">${i + 1}</span><span class="lr-body"><span class="lr-t" lang="en"></span></span><button type="button" class="lr-go" aria-label="Play ${i + 1}">▶</button>`;
+      li.querySelector('.lr-t').textContent = text;
+      list.append(li);
     });
-    root.querySelectorAll('.accent').forEach(button => button.addEventListener('click', () => {
-      if (accent === button.dataset.accent) return;
-      accent = button.dataset.accent;
-      root.querySelectorAll('.accent').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
-      loadAccent();
-    }));
-    $('play').addEventListener('click', () => {
-      if (audio.paused) {
-        if (sentenceIndex !== null) {
-          const segment = lesson.audio[accent].segments[sentenceIndex];
-          if (audio.currentTime < segment.start || audio.currentTime >= segment.end - 0.02) seekTo(segment.start);
-        } else if (audio.ended) seekTo(0);
-        play();
-      }
-      else pause();
-    });
-    $('full').addEventListener('click', () => { select(); play(); });
-    $('toggle').addEventListener('click', () => {
-      const expanded = $('toggle').getAttribute('aria-expanded') !== 'true';
-      $('toggle').setAttribute('aria-expanded', String(expanded));
-      $('toggle-label').textContent = expanded ? 'Hide text' : 'Show text';
-      $('transcript').hidden = !expanded;
-    });
-    $('speed').addEventListener('change', () => { audio.playbackRate = Number($('speed').value); });
-    $('seek').addEventListener('input', () => {
-      if (!Number.isFinite(audio.duration)) return;
-      const target = Number($('seek').value) / 100 * audio.duration;
-      if (sentenceIndex !== null) {
-        const segment = lesson.audio[accent].segments[sentenceIndex];
-        if (target < segment.start || target >= segment.end) {
-          sentenceIndex = null; clearBoundary(); $('mode').textContent = 'Full audio';
-        }
-      }
-      seekTo(target); renderProgress();
-    });
-    audio.addEventListener('loadedmetadata', () => {
-      audio.playbackRate = Number($('speed').value);
-      if (pendingSeek !== null) { const target = pendingSeek; pendingSeek = null; audio.currentTime = target; }
-      renderProgress();
-    });
-    audio.addEventListener('timeupdate', () => { boundaryCheck(); renderProgress(); });
-    audio.addEventListener('playing', boundaryCheck);
-    audio.addEventListener('seeking', clearBoundary);
-    audio.addEventListener('seeked', boundaryCheck);
-    audio.addEventListener('ratechange', boundaryCheck);
-    audio.addEventListener('play', renderPlaying); audio.addEventListener('pause', () => { clearBoundary(); renderPlaying(); });
-    audio.addEventListener('ended', () => { renderPlaying(); renderProgress(); status(); });
-    audio.addEventListener('error', () => { if (!destroyed) { status('Audio unavailable.', true); renderPlaying(); } });
-    const api = {
-      pause,
-      destroy() {
-        if (destroyed) return;
-        destroyed = true; operation++; clearBoundary(); audio.pause();
-        audio.removeAttribute('src'); audio.load(); shell.remove();
-        if (activePlayer === api) activePlayer = null;
-        instances.delete(host);
+    host.append(root);
+
+    const q = (s) => root.querySelector(s), a = q('audio'), rows = [...root.querySelectorAll('.lr-item')];
+    const S = lesson.audio.segments.map((s) => s.start), En = lesson.audio.segments.map((s) => s.end);
+    const bar = q('.lr-bar'), bFull = q('[data-lr=full]'), bPlay = q('[data-lr=play]'), bText = q('[data-lr=text]'), seek = q('.lr-seek'), status = q('.lr-status');
+    let cur = 0, started = false, mode = '', stopAt = null, rate = 1, raf = 0, dragging = false, destroyed = false;
+    const top = () => root.style.setProperty('--lr-top', (bar.offsetHeight + 12) + 'px');
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(top) : null;
+    if (sizes) sizes.observe(bar); else addEventListener('resize', top);
+    top();
+    const at = (t) => { let i = 0; for (let k = 0; k < S.length; k++) { if (t >= S[k] - 0.001) i = k; else break; } return i; };
+    const show = (i, scroll) => {
+      rows.forEach((r, k) => { r.classList.toggle('is-current', k === i); r.classList.toggle('is-playing', k === i && !a.paused && mode !== ''); });
+      if (scroll) {
+        const r = rows[i];
+        let d = r.closest('details');
+        while (d) { d.open = true; d = d.parentElement && d.parentElement.closest('details'); }
+        r.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
     };
-    instances.set(host, api);
-    loadAccent();
+    const ui = () => {
+      const on = !a.paused;
+      bFull.textContent = on && mode === 'full' ? 'Pause' : 'Play full audio';
+      bFull.setAttribute('aria-pressed', on && mode === 'full');
+      bPlay.textContent = on && mode === 'chunk' ? 'Pause' : 'Play';
+      show(cur, false);
+      if (!dragging && a.duration) seek.value = Math.round(a.currentTime / a.duration * 1000);
+    };
+    const halt = () => { stopAt = null; a.pause(); cancelAnimationFrame(raf); };
+    const tick = () => {
+      cancelAnimationFrame(raf);
+      const step = () => {
+        if (a.paused) { ui(); return; }
+        const t = a.currentTime;
+        if (stopAt !== null && t >= stopAt - 0.012 * a.playbackRate) { halt(); ui(); return; }
+        if (mode === 'full') { const i = at(t); if (i !== cur) { cur = i; show(cur, true); } }
+        if (!dragging && a.duration) seek.value = Math.round(t / a.duration * 1000);
+        raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
+    };
+    const start = (from, to, m) => {
+      players.forEach((p) => { if (p !== self) p.api.pause(); });
+      active = self;
+      cancelAnimationFrame(raf); mode = m; stopAt = to; started = true; status.hidden = true;
+      const go = () => {
+        try { a.currentTime = from; } catch (e) { /* not seekable yet */ }
+        a.playbackRate = rate; a.muted = false;
+        const p = a.play(); if (p && p.catch) p.catch(() => {});
+        tick(); ui();
+      };
+      if (a.readyState >= 1) go();
+      else { a.addEventListener('loadedmetadata', go, { once: true }); a.muted = true; const p = a.play(); if (p && p.catch) p.catch(() => {}); }
+    };
+    const playChunk = (i) => { cur = Math.max(0, Math.min(rows.length - 1, i)); show(cur, true); start(S[cur], En[cur], 'chunk'); };
+    const toggleChunk = (any) => { if (!a.paused && (any || mode === 'chunk')) { halt(); ui(); } else playChunk(cur); };
+    const next = () => playChunk(started ? cur + 1 : cur), back = () => playChunk(started ? cur - 1 : cur);
+    const full = () => {
+      if (!a.paused && mode === 'full') { halt(); ui(); return; }
+      let from = mode === 'full' && !a.ended ? a.currentTime : (started && cur > 0 ? S[cur] : 0);
+      if (from >= a.duration - 0.05) from = 0;
+      cur = at(from); show(cur, true); start(from, null, 'full');
+    };
+    bFull.onclick = full;
+    bPlay.onclick = () => toggleChunk(false);
+    q('[data-lr=again]').onclick = () => playChunk(cur);
+    q('[data-lr=next]').onclick = next;
+    q('[data-lr=back]').onclick = back;
+    rows.forEach((r, i) => {
+      r.querySelector('.lr-go').onclick = () => playChunk(i);
+      r.querySelector('.lr-t').onclick = () => { if (!root.classList.contains('lr-show')) r.querySelector('.lr-t').classList.toggle('shown'); };
+    });
+    root.querySelectorAll('[data-rate]').forEach((b) => { b.onclick = () => {
+      rate = +b.dataset.rate; a.defaultPlaybackRate = rate; a.playbackRate = rate;
+      root.querySelectorAll('[data-rate]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    }; });
+    bText.onclick = () => {
+      const on = !root.classList.contains('lr-show');
+      root.classList.toggle('lr-show', on);
+      root.querySelectorAll('.lr-t.shown').forEach((x) => x.classList.remove('shown'));
+      bText.textContent = on ? 'Hide text' : 'Show text'; bText.setAttribute('aria-pressed', on);
+    };
+    let byPointer = false;
+    root.querySelectorAll('.lr-bar button,.lr-go').forEach((b) => b.addEventListener('click', (e) => { if (e.detail > 0) b.blur(); }));
+    seek.addEventListener('pointerdown', () => { dragging = true; byPointer = true; });
+    seek.addEventListener('input', () => {
+      if (!a.duration) return;
+      dragging = true; if (mode === 'chunk') halt(); mode = 'full'; stopAt = null;
+      a.currentTime = seek.value / 1000 * a.duration; cur = at(a.currentTime); started = true; show(cur, false);
+    });
+    seek.addEventListener('change', () => { dragging = false; if (byPointer) { byPointer = false; seek.blur(); } show(cur, true); ui(); });
+    a.addEventListener('timeupdate', () => { if (stopAt !== null && a.currentTime >= stopAt) halt(); ui(); });
+    a.addEventListener('pause', ui); a.addEventListener('play', ui);
+    a.addEventListener('ended', () => { stopAt = null; mode = ''; cur = 0; started = false; ui(); });
+    a.addEventListener('error', () => { if (destroyed) return; status.textContent = 'The recording could not be played. 录音无法播放。'; status.hidden = false; ui(); });
+    a.preservesPitch = true; a.webkitPreservesPitch = true;
+    root.addEventListener('pointerdown', () => { active = self; });
+    root.addEventListener('focusin', () => { active = self; });
+    a.src = lesson.audio.full;
+    show(cur, false);
+
+    const api = Object.freeze({
+      pause() { if (!destroyed) { halt(); ui(); } },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true; halt();
+        if (sizes) sizes.disconnect(); else removeEventListener('resize', top);
+        a.removeAttribute('src'); a.load(); root.remove();
+        players.delete(self); byHost.delete(host);
+        if (active === self) active = null;
+      }
+    });
+    const self = { api, root, key: { toggle: () => toggleChunk(true), next, back } };
+    players.add(self); byHost.set(host, api);
     return api;
   }
-  window.ListenEcho = Object.freeze({ mount, version: '2.0.0' });
+
+  // One keyboard handler for every player on the page: it drives the player last used, or else the first one shown.
+  addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const t = e.target, tag = t && t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    const p = active && visible(active) ? active : [...players].find(visible);
+    if (!p) return;
+    if (e.key === ' ' || e.code === 'Space') { if (tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A') return; e.preventDefault(); p.key.toggle(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); p.key.next(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); p.key.back(); }
+  });
+  window.ListenEcho = Object.freeze({ mount, version: '3.0.0' });
 })();
